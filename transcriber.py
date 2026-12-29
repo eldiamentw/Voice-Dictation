@@ -166,7 +166,7 @@ def _load_audio_input(audio_path: str) -> np.ndarray | str:
     samples = np.frombuffer(raw, dtype=np.int16)
     if channels > 1:
         samples = samples.reshape(-1, channels).mean(axis=1)
-    return (samples.astype(np.float32) / 32768.0).copy()
+    return samples.astype(np.float32) / 32768.0
 
 
 def _extract_speech_chunks(
@@ -176,14 +176,8 @@ def _extract_speech_chunks(
     speech_timestamps = get_speech_timestamps(audio, VAD_OPTIONS)
     if not speech_timestamps:
         return []
-    vad_opts = VadOptions(
-        threshold=VAD_OPTIONS.threshold,
-        min_silence_duration_ms=VAD_OPTIONS.min_silence_duration_ms,
-        speech_pad_ms=VAD_OPTIONS.speech_pad_ms,
-        max_speech_duration_s=max_chunk_seconds,
-    )
     audio_chunks, _ = collect_chunks(
-        audio, speech_timestamps, max_duration=vad_opts.max_speech_duration_s
+        audio, speech_timestamps, max_duration=max_chunk_seconds
     )
     return [chunk for chunk in audio_chunks if chunk.size > 0]
 
@@ -231,7 +225,7 @@ def _transcribe_chunks(
                 total_tokens += token_weight
 
     avg_logprob = weighted_logprob_sum / total_tokens if total_tokens > 0 else -10.0
-    return " ".join(parts).strip(), avg_logprob
+    return " ".join(parts), avg_logprob
 
 
 class Transcriber(Protocol):
@@ -372,13 +366,7 @@ class FasterWhisperTranscriber:
                     not en_text or bn_logprob > en_logprob + 0.05
                 ):
                     detected_lang = "bn"
-                else:
-                    return TranscriptionResult(
-                        text=en_text,
-                        language="en",
-                        language_probability=detected_prob,
-                    )
-            else:
+            if detected_lang == "en":
                 return TranscriptionResult(
                     text=en_text,
                     language="en",

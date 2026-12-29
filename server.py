@@ -43,7 +43,7 @@ from transcriber import Transcriber, create_transcriber
 
 try:
     import winsound
-except ImportError:  # Non-Windows fallback
+except ImportError:
     winsound = None
 
 HOST = "127.0.0.1"
@@ -142,7 +142,7 @@ def _write_wav(frames: list[np.ndarray], path: str) -> None:
     audio = np.concatenate(frames, axis=0)
     with wave.open(path, "wb") as wf:
         wf.setnchannels(CHANNELS)
-        wf.setsampwidth(2)  # 16-bit PCM = 2 bytes per sample
+        wf.setsampwidth(2)
         wf.setframerate(SAMPLE_RATE)
         wf.writeframes(audio.tobytes())
 
@@ -204,6 +204,16 @@ class DictationRecorder:
         with self._lock:
             return self._state
 
+    def _open_input_stream(self) -> sd.InputStream:
+        stream = sd.InputStream(
+            samplerate=SAMPLE_RATE,
+            channels=CHANNELS,
+            dtype="int16",
+            callback=self._audio_callback,
+        )
+        stream.start()
+        return stream
+
     def _audio_callback(
         self,
         indata: np.ndarray,
@@ -211,7 +221,6 @@ class DictationRecorder:
         time_info: object,
         status: sd.CallbackFlags,
     ) -> None:
-        del frames, time_info, status
         with self._lock:
             if self._state == "recording":
                 self._frames.append(indata.copy())
@@ -241,23 +250,11 @@ class DictationRecorder:
                 _play_beep(880, 90)
                 self._frames = []
                 try:
-                    stream = sd.InputStream(
-                        samplerate=SAMPLE_RATE,
-                        channels=CHANNELS,
-                        dtype="int16",
-                        callback=self._audio_callback,
-                    )
-                    stream.start()
+                    stream = self._open_input_stream()
                 except Exception:
                     _refresh_audio_devices()
                     try:
-                        stream = sd.InputStream(
-                            samplerate=SAMPLE_RATE,
-                            channels=CHANNELS,
-                            dtype="int16",
-                            callback=self._audio_callback,
-                        )
-                        stream.start()
+                        stream = self._open_input_stream()
                     except Exception as exc:
                         self._stream = None
                         self._state = "idle"
@@ -272,7 +269,6 @@ class DictationRecorder:
                 self._state = "recording"
                 return JSONResponse(content={"status": "recording"})
 
-            # Currently recording -> stop capture and transition to transcribing.
             stream = self._stream
             self._stream = None
             frames = self._frames
@@ -313,7 +309,7 @@ class DictationRecorder:
                 media_type="application/json; charset=utf-8",
             )
         finally:
-            if temp_path and os.path.exists(temp_path):
+            if temp_path:
                 try:
                     os.remove(temp_path)
                 except OSError:
@@ -386,13 +382,8 @@ async def toggle() -> JSONResponse:
 @app.post("/shutdown")
 async def shutdown() -> JSONResponse:
     """Shut down the server immediately to release GPU VRAM and RAM."""
-    idle_manager: IdleShutdownManager | None = getattr(
-        app.state, "idle_manager", None
-    )
-    if idle_manager is not None:
-        idle_manager.trigger_now(delay=0.05)
-    else:
-        _request_server_exit()
+    idle_manager: IdleShutdownManager = app.state.idle_manager
+    idle_manager.trigger_now(delay=0.05)
     return JSONResponse(
         content={"status": "shutting_down"},
         media_type="application/json; charset=utf-8",
