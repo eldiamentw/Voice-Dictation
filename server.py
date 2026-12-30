@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime
 import gc
 import os
-import shutil
 import signal
 import sys
 import tempfile
@@ -55,10 +53,6 @@ CHANNELS = 1
 IDLE_TIMEOUT_SECONDS = 120
 MAX_RECORDING_SECONDS = 300
 MAX_RECORDING_SAMPLES = MAX_RECORDING_SECONDS * SAMPLE_RATE
-FAILED_AUDIO_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "failed_audio"
-)
-MAX_FAILED_AUDIO_FILES = 10
 
 _uvicorn_server: uvicorn.Server | None = None
 
@@ -170,30 +164,6 @@ def _write_wav(frames: list[np.ndarray], path: str) -> None:
         wf.setsampwidth(2)
         wf.setframerate(SAMPLE_RATE)
         wf.writeframes(audio.tobytes())
-
-
-def _save_failed_audio(temp_path: str) -> None:
-    """Preserve a failed recording in failed_audio/ and keep only the newest 10."""
-    try:
-        os.makedirs(FAILED_AUDIO_DIR, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        dest_path = os.path.join(FAILED_AUDIO_DIR, f"failed_{stamp}.wav")
-        shutil.move(temp_path, dest_path)
-        print(f"Transcription failed or timed out; saved audio to {dest_path}")
-
-        entries = [
-            os.path.join(FAILED_AUDIO_DIR, name)
-            for name in os.listdir(FAILED_AUDIO_DIR)
-            if os.path.isfile(os.path.join(FAILED_AUDIO_DIR, name))
-        ]
-        entries.sort(key=os.path.getmtime, reverse=True)
-        for old_path in entries[MAX_FAILED_AUDIO_FILES:]:
-            try:
-                os.remove(old_path)
-            except OSError:
-                pass
-    except Exception as exc:
-        print(f"Warning: Could not preserve failed audio '{temp_path}': {exc}")
 
 
 def _refresh_audio_devices() -> None:
@@ -381,10 +351,8 @@ class DictationRecorder:
         _play_beep(523, 80)
 
         temp_path: str | None = None
-        succeeded = False
         try:
             if not frames:
-                succeeded = True
                 return JSONResponse(
                     content={"status": "done", "language": "", "text": ""},
                     media_type="application/json; charset=utf-8",
@@ -403,20 +371,16 @@ class DictationRecorder:
             else:
                 text = await asyncio.to_thread(self._transcriber.transcribe, temp_path)
                 language = ""
-            succeeded = True
             return JSONResponse(
                 content={"status": "done", "language": language, "text": text},
                 media_type="application/json; charset=utf-8",
             )
         finally:
             if temp_path:
-                if succeeded:
-                    try:
-                        os.remove(temp_path)
-                    except OSError:
-                        pass
-                else:
-                    _save_failed_audio(temp_path)
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
             with self._lock:
                 self._state = "idle"
             if self._on_idle is not None:
