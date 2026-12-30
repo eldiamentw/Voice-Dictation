@@ -84,8 +84,22 @@ class IdleShutdownManager:
     ) -> None:
         self._timeout = timeout_seconds
         self._on_shutdown = on_shutdown
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._handle: asyncio.TimerHandle | None = None
         self._shutting_down = False
+
+    def _dispatch_to_loop(self, fn: Callable[[], None]) -> bool:
+        """If called off the event loop thread, marshal `fn` onto it and return True."""
+        try:
+            self._loop = asyncio.get_running_loop()
+            return False
+        except RuntimeError:
+            if self._loop is not None and not self._loop.is_closed():
+                try:
+                    self._loop.call_soon_threadsafe(fn)
+                except RuntimeError:
+                    pass
+            return True
 
     def _cancel_timer(self) -> None:
         if self._handle is not None:
@@ -94,18 +108,18 @@ class IdleShutdownManager:
 
     def pause(self) -> None:
         """Pause the idle timer while recording or transcribing."""
+        if self._dispatch_to_loop(self.pause):
+            return
         self._cancel_timer()
 
     def reset(self) -> None:
         """Restart the idle countdown once the server is idle."""
+        if self._dispatch_to_loop(self.reset):
+            return
         self._cancel_timer()
-        if self._shutting_down or self._timeout <= 0:
+        if self._shutting_down or self._timeout <= 0 or self._loop is None:
             return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        self._handle = loop.call_later(self._timeout, self._on_idle_timeout)
+        self._handle = self._loop.call_later(self._timeout, self._on_idle_timeout)
 
     def _on_idle_timeout(self) -> None:
         self._handle = None
@@ -119,19 +133,22 @@ class IdleShutdownManager:
 
     def trigger_now(self, delay: float = 0.05) -> None:
         """Schedule immediate shutdown after flushing the HTTP response."""
+        if self._dispatch_to_loop(lambda: self.trigger_now(delay)):
+            return
         self._cancel_timer()
         if self._shutting_down:
             return
         self._shutting_down = True
         print("Shutdown requested. Exiting server to free GPU VRAM and RAM.")
-        try:
-            loop = asyncio.get_running_loop()
-            loop.call_later(delay, self._on_shutdown)
-        except RuntimeError:
+        if self._loop is not None and not self._loop.is_closed():
+            self._loop.call_later(delay, self._on_shutdown)
+        else:
             self._on_shutdown()
 
     def cancel(self) -> None:
         """Cancel any pending timer during teardown."""
+        if self._dispatch_to_loop(self.cancel):
+            return
         self._cancel_timer()
 
 
