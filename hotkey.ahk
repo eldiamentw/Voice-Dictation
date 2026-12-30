@@ -8,7 +8,7 @@ TOGGLE_HOTKEY  := "F9"
 SERVER_URL     := "http://127.0.0.1:8765/toggle"
 HEALTH_URL     := "http://127.0.0.1:8765/health"
 SHUTDOWN_URL   := "http://127.0.0.1:8765/shutdown"
-PASTE_DELAY_MS := 150
+PASTE_DELAY_MS := 450
 SERVER_START_TIMEOUT_MS := 180000
 
 global g_isRecording := false
@@ -20,18 +20,26 @@ A_TrayMenu.Add("Stop Voice Server Now (Free GPU)", StopVoiceServerNow)
 Hotkey(TOGGLE_HOTKEY, ToggleDictation)
 
 ToggleDictation(*) {
-    global g_isRecording, g_isBusy
+    global g_isBusy
 
     if (g_isBusy) {
         return
     }
     g_isBusy := true
+    try {
+        DoToggle()
+    } finally {
+        g_isBusy := false
+    }
+}
+
+DoToggle() {
+    global g_isRecording
 
     ; Cancel any pending auto-hide timer from an earlier error/info tooltip.
     SetTimer(ClearToolTip, 0)
 
     if (!g_isRecording && !HasMicrophone()) {
-        g_isBusy := false
         ShowTempToolTip("No microphone detected. Connect a mic and press " TOGGLE_HOTKEY ".", 2500)
         return
     }
@@ -44,35 +52,30 @@ ToggleDictation(*) {
     if (!IsObject(http)) {
         if (g_isRecording) {
             g_isRecording := false
-            g_isBusy := false
             ShowTempToolTip("Dictation server stopped unexpectedly.", 3000)
             return
         }
 
         if (!EnsureServerRunning()) {
             g_isRecording := false
-            g_isBusy := false
             return
         }
 
         http := SendToggleRequest()
         if (!IsObject(http)) {
             g_isRecording := false
-            g_isBusy := false
             ShowTempToolTip("Dictation server did not respond after startup.", 3000)
             return
         }
     }
 
     if (http.Status = 409) {
-        g_isBusy := false
         ShowTempToolTip("Still transcribing previous clip...", 1500)
         return
     }
 
     if (http.Status < 200 || http.Status >= 300) {
         g_isRecording := false
-        g_isBusy := false
         detail := ExtractJsonString(DecodeResponseUtf8(http), "detail")
         if (detail != "") {
             ShowTempToolTip(detail, 3000)
@@ -106,8 +109,6 @@ ToggleDictation(*) {
         g_isRecording := false
         ShowTempToolTip("Unexpected server response.", 2500)
     }
-
-    g_isBusy := false
 }
 
 HasMicrophone() {
@@ -117,9 +118,10 @@ HasMicrophone() {
 SendToggleRequest() {
     try {
         http := ComObject("WinHttp.WinHttpRequest.5.1")
-        http.SetTimeouts(1000, 1000, 5000, 120000)
+        http.SetTimeouts(1000, 1000, 5000, 600000)
         http.Open("POST", SERVER_URL, false)
         http.SetRequestHeader("Content-Type", "application/json")
+        http.SetRequestHeader("X-Dictation", "1")
         http.Send()
         return http
     } catch {
@@ -176,6 +178,7 @@ StopVoiceServerNow(*) {
         http.SetTimeouts(500, 500, 1000, 3000)
         http.Open("POST", SHUTDOWN_URL, false)
         http.SetRequestHeader("Content-Type", "application/json")
+        http.SetRequestHeader("X-Dictation", "1")
         http.Send()
         if (http.Status >= 200 && http.Status < 300) {
             ShowTempToolTip("Voice server stopped (GPU freed).", 2000)
@@ -196,8 +199,9 @@ EnsureServerRunning() {
     }
 
     ToolTip("Starting voice engine...")
+    pid := 0
     try {
-        Run('"' pythonwExe '" "' serverPy '"', A_ScriptDir, "Hide")
+        Run('"' pythonwExe '" "' serverPy '"', A_ScriptDir, "Hide", &pid)
     } catch {
         ShowTempToolTip("Failed to launch dictation server.", 3000)
         return false
@@ -208,6 +212,10 @@ EnsureServerRunning() {
         if (IsServerHealthy()) {
             return true
         }
+        if (pid && !ProcessExist(pid)) {
+            ShowTempToolTip("Dictation server exited during startup. Check server.log.", 3500)
+            return false
+        }
         Sleep(400)
     }
 
@@ -216,7 +224,15 @@ EnsureServerRunning() {
 }
 
 PastePreservingClipboard(text) {
-    savedClipboard := ClipboardAll()
+    savedClipboard := ""
+    hasSaved := false
+    try {
+        savedClipboard := ClipboardAll()
+        hasSaved := true
+    } catch {
+        hasSaved := false
+    }
+
     try {
         A_Clipboard := ""
         A_Clipboard := text
@@ -226,8 +242,17 @@ PastePreservingClipboard(text) {
         }
         Send("^v")
         Sleep(PASTE_DELAY_MS)
+    } catch {
+        ShowTempToolTip("Failed to paste transcribed text.", 2500)
     } finally {
-        A_Clipboard := savedClipboard
+        if (hasSaved) {
+            try {
+                if (A_Clipboard == text) {
+                    A_Clipboard := savedClipboard
+                }
+            } catch {
+            }
+        }
         savedClipboard := ""
     }
 }

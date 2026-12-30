@@ -8,8 +8,9 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# Logs
+# Logs and failed recordings
 *.log
+failed_audio/
 
 # Environment variables
 .env

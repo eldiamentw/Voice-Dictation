@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime
 import gc
 import os
+import shutil
 import signal
 import sys
 import tempfile
@@ -33,7 +35,7 @@ else:
             except Exception:
                 pass
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 import numpy as np
 import sounddevice as sd
@@ -51,6 +53,12 @@ PORT = 8765
 SAMPLE_RATE = 16000
 CHANNELS = 1
 IDLE_TIMEOUT_SECONDS = 120
+MAX_RECORDING_SECONDS = 300
+MAX_RECORDING_SAMPLES = MAX_RECORDING_SECONDS * SAMPLE_RATE
+FAILED_AUDIO_DIR = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "failed_audio"
+)
+MAX_FAILED_AUDIO_FILES = 10
 
 _uvicorn_server: uvicorn.Server | None = None
 
@@ -147,6 +155,30 @@ def _write_wav(frames: list[np.ndarray], path: str) -> None:
         wf.writeframes(audio.tobytes())
 
 
+def _save_failed_audio(temp_path: str) -> None:
+    """Preserve a failed recording in failed_audio/ and keep only the newest 10."""
+    try:
+        os.makedirs(FAILED_AUDIO_DIR, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        dest_path = os.path.join(FAILED_AUDIO_DIR, f"failed_{stamp}.wav")
+        shutil.move(temp_path, dest_path)
+        print(f"Transcription failed or timed out; saved audio to {dest_path}")
+
+        entries = [
+            os.path.join(FAILED_AUDIO_DIR, name)
+            for name in os.listdir(FAILED_AUDIO_DIR)
+            if os.path.isfile(os.path.join(FAILED_AUDIO_DIR, name))
+        ]
+        entries.sort(key=os.path.getmtime, reverse=True)
+        for old_path in entries[MAX_FAILED_AUDIO_FILES:]:
+            try:
+                os.remove(old_path)
+            except OSError:
+                pass
+    except Exception as exc:
+        print(f"Warning: Could not preserve failed audio '{temp_path}': {exc}")
+
+
 def _refresh_audio_devices() -> None:
     """Reinitialize PortAudio so newly plugged-in microphones are detected."""
     try:
@@ -181,13 +213,48 @@ class DictationRecorder:
         self._state = "idle"  # idle | recording | transcribing
         self._stream: sd.InputStream | None = None
         self._frames: list[np.ndarray] = []
+        self._samples = 0
+        self._recording_timer: threading.Timer | None = None
+
+    def _cancel_recording_timer_locked(self) -> None:
+        if self._recording_timer is not None:
+            self._recording_timer.cancel()
+            self._recording_timer = None
+
+    def _on_recording_timeout(self) -> None:
+        with self._lock:
+            if self._state != "recording":
+                return
+            stream = self._stream
+            self._stream = None
+            self._frames = []
+            self._samples = 0
+            self._state = "idle"
+            self._recording_timer = None
+        if stream is not None:
+            try:
+                stream.stop()
+            except Exception:
+                pass
+            try:
+                stream.close()
+            except Exception:
+                pass
+        print(
+            f"Recording exceeded {MAX_RECORDING_SECONDS}s limit; "
+            "stopped and released microphone."
+        )
+        if self._on_idle is not None:
+            self._on_idle()
 
     def close(self) -> None:
         """Stop and close any active audio input stream."""
         with self._lock:
+            self._cancel_recording_timer_locked()
             stream = self._stream
             self._stream = None
             self._frames = []
+            self._samples = 0
             self._state = "idle"
         if stream is not None:
             try:
@@ -223,7 +290,11 @@ class DictationRecorder:
     ) -> None:
         with self._lock:
             if self._state == "recording":
-                self._frames.append(indata.copy())
+                remaining = MAX_RECORDING_SAMPLES - self._samples
+                if remaining > 0:
+                    chunk = indata[:remaining].copy()
+                    self._frames.append(chunk)
+                    self._samples += len(chunk)
 
     async def toggle(self) -> JSONResponse:
         """Toggle between recording and transcribing."""
@@ -249,6 +320,7 @@ class DictationRecorder:
                 # Play confirmation beep before opening the stream so it isn't recorded.
                 _play_beep(880, 90)
                 self._frames = []
+                self._samples = 0
                 try:
                     stream = self._open_input_stream()
                 except Exception:
@@ -267,12 +339,20 @@ class DictationRecorder:
 
                 self._stream = stream
                 self._state = "recording"
+                timer = threading.Timer(
+                    MAX_RECORDING_SECONDS, self._on_recording_timeout
+                )
+                timer.daemon = True
+                timer.start()
+                self._recording_timer = timer
                 return JSONResponse(content={"status": "recording"})
 
+            self._cancel_recording_timer_locked()
             stream = self._stream
             self._stream = None
             frames = self._frames
             self._frames = []
+            self._samples = 0
             self._state = "transcribing"
 
         if stream is not None:
@@ -284,8 +364,10 @@ class DictationRecorder:
         _play_beep(523, 80)
 
         temp_path: str | None = None
+        succeeded = False
         try:
             if not frames:
+                succeeded = True
                 return JSONResponse(
                     content={"status": "done", "language": "", "text": ""},
                     media_type="application/json; charset=utf-8",
@@ -304,16 +386,20 @@ class DictationRecorder:
             else:
                 text = await asyncio.to_thread(self._transcriber.transcribe, temp_path)
                 language = ""
+            succeeded = True
             return JSONResponse(
                 content={"status": "done", "language": language, "text": text},
                 media_type="application/json; charset=utf-8",
             )
         finally:
             if temp_path:
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
+                if succeeded:
+                    try:
+                        os.remove(temp_path)
+                    except OSError:
+                        pass
+                else:
+                    _save_failed_audio(temp_path)
             with self._lock:
                 self._state = "idle"
             if self._on_idle is not None:
@@ -363,6 +449,18 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(title="Local Voice Dictation Server", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def local_only(request: Request, call_next):
+    """Block browser/CSRF requests and require X-Dictation header on POSTs."""
+    if request.headers.get("host") != f"{HOST}:{PORT}":
+        return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+    if "origin" in request.headers:
+        return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+    if request.method == "POST" and request.headers.get("x-dictation") != "1":
+        return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+    return await call_next(request)
 
 
 @app.get("/health")

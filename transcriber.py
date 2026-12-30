@@ -57,6 +57,8 @@ import numpy as np
 TARGET_SAMPLE_RATE = 16000
 DEFAULT_MODEL_SIZE = "large-v3-turbo"
 DEFAULT_BANGLA_MODEL = "OmiKhan/bangla-asr-whisper-medium-ct2"
+# Pin the third-party Bangla model to a specific Hugging Face commit hash.
+DEFAULT_BANGLA_MODEL_REVISION: str = "4dec732bf32206b26fa72f13600e1c11e1ec2ad0"
 DEFAULT_ALLOWED_LANGUAGES = ("en", "bn")
 SOUTH_ASIAN_INDIC_CODES = (
     "bn",
@@ -74,12 +76,13 @@ SOUTH_ASIAN_INDIC_CODES = (
     "kn",
     "ml",
 )
+MAX_CHUNK_SECONDS = 25.0
 VAD_OPTIONS = VadOptions(
     threshold=0.35,
     min_silence_duration_ms=500,
     speech_pad_ms=400,
+    max_speech_duration_s=MAX_CHUNK_SECONDS,
 )
-MAX_CHUNK_SECONDS = 25.0
 
 
 @dataclass(frozen=True)
@@ -254,11 +257,26 @@ class FasterWhisperTranscriber:
         )
         self.language = language.strip().lower() if language else None
         self.allowed_languages = allowed_languages
-        self.model = WhisperModel(
-            model_size,
-            device=self.device,
-            compute_type=self.compute_type,
-        )
+        try:
+            self.model = WhisperModel(
+                model_size,
+                device=self.device,
+                compute_type=self.compute_type,
+            )
+        except Exception as exc:
+            if self.device != "cuda":
+                raise
+            print(
+                f"Warning: Could not load Whisper model '{model_size}' on CUDA ({exc}); "
+                "falling back to CPU (int8)."
+            )
+            self.device = "cpu"
+            self.compute_type = "int8"
+            self.model = WhisperModel(
+                model_size,
+                device=self.device,
+                compute_type=self.compute_type,
+            )
 
         self.bangla_model_size: str | None = None
         self.bangla_model: WhisperModel | None = None
@@ -276,6 +294,7 @@ class FasterWhisperTranscriber:
                     cleaned_bn,
                     device=self.device,
                     compute_type=self.compute_type,
+                    revision=DEFAULT_BANGLA_MODEL_REVISION,
                 )
                 bn_model.max_length = 880
                 self.bangla_model = bn_model

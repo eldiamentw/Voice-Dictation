@@ -56,7 +56,7 @@ Press `F9` in any app to start speaking in English or Bangla, then press `F9` ag
    - The server pastes the transcribed English or Bangla Unicode text at your cursor, shows an `"English"` or `"Bangla"` tooltip to confirm the detected language, and restores your previous clipboard contents.
 
 To stop the tool:
-- To stop only the voice server and free GPU VRAM and RAM while keeping `F9` ready, right-click the green H AutoHotkey icon in the system tray and select Stop Voice Server Now (Free GPU), or send `POST http://127.0.0.1:8765/shutdown`.
+- To stop only the voice server and free GPU VRAM and RAM while keeping `F9` ready, right-click the green H AutoHotkey icon in the system tray and select Stop Voice Server Now (Free GPU), or run `curl -X POST -H "X-Dictation: 1" http://127.0.0.1:8765/shutdown`.
 - To exit the hotkey listener, right-click the green H AutoHotkey icon in the system tray and select Exit.
 - If you launched via `start.bat`, close the Voice Dictation Server console window or press `Ctrl+C` inside it.
 
@@ -142,4 +142,4 @@ All speech-to-text logic is in [transcriber.py](transcriber.py). To use a cloud 
 
 ### First word gets cut off or nothing is pasted
 - Wait for the confirmation beep and `"Listening..."` tooltip before speaking.
-- Heavy apps (such as Electron apps or remote desktops) may need longer to read the clipboard before it is restored. Increase `PASTE_DELAY_MS := 150` to `250` or `300` in [hotkey.ahk](hotkey.ahk).
+- Heavy apps (such as Electron apps or remote desktops) may need longer to read the clipboard before it is restored. Increase `PASTE_DELAY_MS := 450` to `600` or `750` in [hotkey.ahk](hotkey.ahk).
