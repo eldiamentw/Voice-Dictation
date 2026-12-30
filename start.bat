@@ -55,9 +55,9 @@ curl.exe -sf http://127.0.0.1:8765/health >nul 2>&1
 if not errorlevel 1 goto server_ready
 set /a ATTEMPTS+=1
 if %ATTEMPTS% GEQ 300 (
-    echo WARNING: Server did not respond within 5 minutes. Check the "Voice Dictation Server" window for errors.
-    pause
-    exit /b 1
+    echo WARNING: Server is still loading after 5 minutes ^(first-run model download may still be in progress^).
+    echo          Launching hotkey.ahk anyway; check the "Voice Dictation Server" window if F9 does not respond.
+    goto server_ready
 )
 timeout /t 1 /nobreak >nul
 goto wait_loop

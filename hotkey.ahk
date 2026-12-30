@@ -189,6 +189,18 @@ StopVoiceServerNow(*) {
     ShowTempToolTip("Voice server is already stopped.", 1800)
 }
 
+FindServerPid() {
+    try {
+        wmi := ComObject("WbemScripting.SWbemLocator").ConnectServer()
+        procs := wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE (Name = 'python.exe' OR Name = 'pythonw.exe') AND CommandLine LIKE '%server.py%'")
+        for proc in procs {
+            return Integer(proc.ProcessId)
+        }
+    } catch {
+    }
+    return 0
+}
+
 EnsureServerRunning() {
     pythonwExe := A_ScriptDir "\.venv\Scripts\pythonw.exe"
     serverPy   := A_ScriptDir "\server.py"
@@ -198,13 +210,17 @@ EnsureServerRunning() {
         return false
     }
 
-    ToolTip("Starting voice engine...")
-    pid := 0
-    try {
-        Run('"' pythonwExe '" "' serverPy '"', A_ScriptDir, "Hide", &pid)
-    } catch {
-        ShowTempToolTip("Failed to launch dictation server.", 3000)
-        return false
+    pid := FindServerPid()
+    if (pid) {
+        ToolTip("Voice engine is still starting...")
+    } else {
+        ToolTip("Starting voice engine...")
+        try {
+            Run('"' pythonwExe '" "' serverPy '"', A_ScriptDir, "Hide", &pid)
+        } catch {
+            ShowTempToolTip("Failed to launch dictation server.", 3000)
+            return false
+        }
     }
 
     deadline := A_TickCount + SERVER_START_TIMEOUT_MS
@@ -213,13 +229,16 @@ EnsureServerRunning() {
             return true
         }
         if (pid && !ProcessExist(pid)) {
+            if (IsServerHealthy()) {
+                return true
+            }
             ShowTempToolTip("Dictation server exited during startup. Check server.log.", 3500)
             return false
         }
         Sleep(400)
     }
 
-    ShowTempToolTip("Dictation server took too long to start.", 3500)
+    ShowTempToolTip("Dictation server is still loading. Try again in a moment.", 3500)
     return false
 }
 

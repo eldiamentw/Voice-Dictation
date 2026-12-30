@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import ctypes
 import gc
 import os
 import signal
@@ -53,8 +54,26 @@ CHANNELS = 1
 IDLE_TIMEOUT_SECONDS = 120
 MAX_RECORDING_SECONDS = 300
 MAX_RECORDING_SAMPLES = MAX_RECORDING_SECONDS * SAMPLE_RATE
+_SINGLE_INSTANCE_MUTEX = "Local\\VoiceDictationServerMutex"
+_mutex_handle: int | None = None
 
 _uvicorn_server: uvicorn.Server | None = None
+
+
+def _acquire_single_instance_lock() -> bool:
+    """Acquire a process-wide Windows mutex so only one server can start at a time."""
+    global _mutex_handle
+    if sys.platform != "win32":
+        return True
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.CreateMutexW(None, False, _SINGLE_INSTANCE_MUTEX)
+    if not handle:
+        return True
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        kernel32.CloseHandle(handle)
+        return False
+    _mutex_handle = handle
+    return True
 
 
 def _request_server_exit() -> None:
@@ -470,6 +489,9 @@ async def shutdown() -> JSONResponse:
 
 
 if __name__ == "__main__":
+    if not _acquire_single_instance_lock():
+        print("Voice Dictation Server is already starting or running. Exiting.")
+        sys.exit(0)
     config = uvicorn.Config(app, host=HOST, port=PORT, log_level="info")
     _uvicorn_server = uvicorn.Server(config)
     _uvicorn_server.run()
