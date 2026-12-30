@@ -189,16 +189,13 @@ StopVoiceServerNow(*) {
     ShowTempToolTip("Voice server is already stopped.", 1800)
 }
 
-FindServerPid() {
-    try {
-        wmi := ComObject("WbemScripting.SWbemLocator").ConnectServer()
-        procs := wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE (Name = 'python.exe' OR Name = 'pythonw.exe') AND CommandLine LIKE '%server.py%'")
-        for proc in procs {
-            return Integer(proc.ProcessId)
-        }
-    } catch {
+ServerMutexExists() {
+    handle := DllCall("OpenMutexW", "UInt", 0x00100000, "Int", 0, "Str", "Local\VoiceDictationServerMutex", "Ptr")
+    if (!handle) {
+        return false
     }
-    return 0
+    DllCall("CloseHandle", "Ptr", handle)
+    return true
 }
 
 EnsureServerRunning() {
@@ -210,30 +207,25 @@ EnsureServerRunning() {
         return false
     }
 
-    pid := FindServerPid()
-    if (pid) {
-        ToolTip("Voice engine is still starting...")
-    } else {
-        ToolTip("Starting voice engine...")
-        try {
-            Run('"' pythonwExe '" "' serverPy '"', A_ScriptDir, "Hide", &pid)
-        } catch {
-            ShowTempToolTip("Failed to launch dictation server.", 3000)
-            return false
-        }
-    }
-
+    ToolTip("Starting voice engine...")
+    pid := 0
     deadline := A_TickCount + SERVER_START_TIMEOUT_MS
     while (A_TickCount < deadline) {
         if (IsServerHealthy()) {
             return true
         }
-        if (pid && !ProcessExist(pid)) {
-            if (IsServerHealthy()) {
-                return true
+        if (!ServerMutexExists()) {
+            if (!pid) {
+                try {
+                    Run('"' pythonwExe '" "' serverPy '"', A_ScriptDir, "Hide", &pid)
+                } catch {
+                    ShowTempToolTip("Failed to launch dictation server.", 3000)
+                    return false
+                }
+            } else if (!ProcessExist(pid)) {
+                ShowTempToolTip("Dictation server exited during startup. Check server.log.", 3500)
+                return false
             }
-            ShowTempToolTip("Dictation server exited during startup. Check server.log.", 3500)
-            return false
         }
         Sleep(400)
     }
