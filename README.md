@@ -1,145 +1,177 @@
 # Push-to-toggle local voice dictation
 
-This tool transcribes speech to text locally on Windows using Python (`FastAPI`, `sounddevice`, `faster-whisper`) and AutoHotkey v2. It supports English and Bangla with automatic language detection.
+This Windows tool turns your speech into text and pastes it into the app you are using. It is for people who would rather talk than type in English or Bangla. Your speech is transcribed on your own computer.
 
-Press `F9` in any app to start speaking in English or Bangla, then press `F9` again to stop. The server transcribes your speech locally, pastes the text into the active window, and restores your previous clipboard contents. The server starts on demand and exits after 120 seconds of inactivity to free GPU VRAM and RAM.
+## What you get
 
----
+- Press `F9`, speak, then press `F9` again. Your words appear where the cursor is.
+- It works out whether you spoke English or Bangla.
+- Your clipboard (the last thing you copied) is put back after pasting.
+- After 120 seconds without use, it closes its background program to free memory. Pressing `F9` starts it again.
 
-## Project files
+## Requirements
 
-- [server.py](server.py) is the local HTTP server on `127.0.0.1:8765` with `/toggle`, `/health`, and `/shutdown` endpoints. It loads the Whisper model on demand, captures 16kHz mono microphone audio, returns UTF-8 JSON with the detected language, and exits after `IDLE_TIMEOUT_SECONDS` (default `120` seconds) in the idle state.
-- [transcriber.py](transcriber.py) is the isolated transcription module. It uses `faster-whisper` with `large-v3-turbo` for English and language detection, and `OmiKhan/bangla-asr-whisper-medium-ct2` for Bangla on CUDA 12 `int8_float16` with an automatic CPU `int8` fallback. You can replace the backend with a cloud API (such as OpenAI, Gemini, or Deepgram) in this file.
-- [hotkey.ahk](hotkey.ahk) is the AutoHotkey v2 script that binds `F9`. It checks for a connected microphone, starts the background server on demand with a `"Starting voice engine..."` tooltip, shows `"Listening..."`, `"Transcribing..."`, and detected language tooltips, decodes UTF-8 Bangla responses, pastes text while preserving your clipboard, and adds "Stop Voice Server Now (Free GPU)" to the system tray menu.
-- [requirements.txt](requirements.txt) lists the Python package dependencies.
-- [start.bat](start.bat) is the Windows launcher that creates `.venv` if needed, starts the server, waits until the model loads, and launches `hotkey.ahk`.
-- [install_startup.bat](install_startup.bat) and [uninstall_startup.bat](uninstall_startup.bat) add or remove `hotkey.ahk` from Windows Startup so `F9` works after you sign in without opening `cmd`.
+- Windows 10 or Windows 11.
+- Python 3.10+. Download it from [python.org](https://www.python.org/downloads/) and check "Add Python to PATH" during installation.
+- AutoHotkey v2.0, a program that runs keyboard shortcuts. Download v2.0 from [autohotkey.com](https://www.autohotkey.com/).
+- A working microphone set as your Windows default recording device.
+- Disk space: about 5.5 GB with the NVIDIA packages and both speech models.
 
----
+An NVIDIA graphics card (GPU) is optional and makes transcription faster.
 
-## Prerequisites
+## Installation
 
-1. Windows 10 or Windows 11.
-2. Python 3.10+. Download it from [python.org](https://www.python.org/downloads/) and check "Add Python to PATH" during installation.
-3. AutoHotkey v2.0. Download v2.0 from [autohotkey.com](https://www.autohotkey.com/).
-4. A working microphone set as your Windows default recording device.
+1. Get the project. With Git installed, run:
+   ```bat
+   git clone https://github.com/eldiamentw/Voice-Dictation.git
+   cd Voice-Dictation
+   ```
+   You can also download the ZIP from GitHub and extract it.
+2. Double-click `start.bat`, or run it from Command Prompt or PowerShell. The first run creates `.venv` (a private folder for Python packages) and installs what it needs. It also downloads two speech models, about 3.15 GB in total: `large-v3-turbo` and `OmiKhan/bangla-asr-whisper-medium-ct2`.
+3. Wait for `"Ready! Model=large-v3-turbo ..."` in the server window. The server is the program that does the transcribing. A green H icon also appears in the system tray (the icons near the clock).
+4. Optional: double-click `install_startup.bat` if you want `F9` to work every time you sign in. You won't need to open `cmd`. To undo this, double-click `uninstall_startup.bat`.
 
----
+### NVIDIA graphics card (optional)
 
-## Quick start
+To use your NVIDIA card, install these CUDA 12 packages (NVIDIA's software for running models on the card):
 
-### Option A, automatic on Windows login
+```bat
+.venv\Scripts\python.exe -m pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
+```
 
-1. Run `start.bat` once if you have not already done so. This creates `.venv` and downloads the Whisper model.
-2. Double-click `install_startup.bat` once to add `hotkey.ahk` to your Windows Startup folder and launch it.
-   - Whenever a microphone is connected, pressing `F9` starts the hidden background server if it is not running and begins dictation. No `cmd` window opens.
-   - If no microphone is connected, pressing `F9` shows a `"No microphone detected"` tooltip.
-   - To remove `hotkey.ahk` from Windows Startup later, double-click `uninstall_startup.bat`.
+If the server is already running, stop it so it can restart using the card. Without these packages, or without a supported card, the tool uses your main processor (CPU).
 
-### Option B, manual launch
+## Usage
 
-1. Double-click `start.bat`, or run `start.bat` from Command Prompt or PowerShell.
-   - On the first run, `start.bat` creates `.venv`, installs Python packages, and downloads the Faster-Whisper `large-v3-turbo` model (about 1.6 GB). This takes a few minutes depending on your connection.
-   - For NVIDIA GPU acceleration (CUDA 12 with `int8_float16`), install the CUDA runtime wheels inside `.venv`:
-     ```bat
-     .venv\Scripts\python.exe -m pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
-     ```
-     If these wheels are not installed or no CUDA GPU is available, `transcriber.py` falls back to CPU (`int8`).
-   - When the server is ready, `"Ready! Model=large-v3-turbo ..."` appears in the server window and the green H AutoHotkey icon appears in the Windows system tray.
-2. Click into any text field (such as Notepad, a browser, VS Code, or Slack).
-3. Press `F9`.
-   - If the server exited after being idle, a `"Starting voice engine..."` tooltip appears while it starts (about 2 to 3 seconds on GPU).
-   - A short high beep plays and a `"Listening..."` tooltip appears.
-   - Speak in English or Bangla. The model detects which language you spoke.
-4. Press `F9` again.
-   - A short lower beep plays and a `"Transcribing..."` tooltip appears.
-   - The server pastes the transcribed English or Bangla Unicode text at your cursor, shows an `"English"` or `"Bangla"` tooltip to confirm the detected language, and restores your previous clipboard contents.
+1. Click into a text field, for example in Notepad or a browser.
+2. Press `F9`. If the server had closed, you first see `"Starting voice engine..."`. This takes about 2 to 3 seconds with a GPU.
+3. Wait for the high beep and `"Listening..."`, then speak.
+4. Press `F9` again. You hear a lower beep and see `"Transcribing..."`. The text is pasted and a small pop-up names the language.
 
-To stop the tool:
-- To stop only the voice server and free GPU VRAM and RAM while keeping `F9` ready, right-click the green H AutoHotkey icon in the system tray and select Stop Voice Server Now (Free GPU), or run `curl -X POST -H "X-Dictation: 1" http://127.0.0.1:8765/shutdown`.
-- To exit the hotkey listener, right-click the green H AutoHotkey icon in the system tray and select Exit.
-- If you launched via `start.bat`, close the Voice Dictation Server console window or press `Ctrl+C` inside it.
+If no microphone is connected, you see `"No microphone detected"`.
 
----
+**Recordings are limited to 5 minutes.** If you go past that, the audio is deleted and cannot be recovered. There is no beep or message, and `"Listening..."` stays on screen.
 
-## On-demand GPU and auto-exit behavior
+### Stopping it
 
-To avoid holding GPU VRAM and system RAM when you are not dictating, the server manages its lifecycle as follows:
-1. **Idle auto-exit (`IDLE_TIMEOUT_SECONDS = 120`).** After `server.py` stays in the `"idle"` state for 120 seconds with no requests, it shuts down Uvicorn and exits `pythonw.exe`, releasing all GPU VRAM and RAM.
-2. **Paused while active.** While recording or transcribing, the idle timer pauses. It resets after transcription finishes and the server returns to `"idle"`.
-3. **Automatic restart on `F9`.** Pressing `F9` after an auto-exit starts `server.py` in the background with a `"Starting voice engine..."` tooltip and begins recording.
-4. **Manual stop.** Right-click the green H tray icon and select Stop Voice Server Now (Free GPU) to send `POST /shutdown`.
+- **Free memory but keep `F9` ready:** right-click the green H icon and select **Stop Voice Server Now (Free GPU)**. You can also run:
+  ```bat
+  curl.exe -X POST -H "X-Dictation: 1" http://127.0.0.1:8765/shutdown
+  ```
+- **Turn off the `F9` shortcut:** right-click the green H icon and select **Exit**.
+- **If you used `start.bat`:** you can also close the Voice Dictation Server window, or press `Ctrl+C` inside it.
 
-### How to change the auto-exit timeout
-Open [server.py](server.py) and edit `IDLE_TIMEOUT_SECONDS` near the top of the file:
+## Configuration
+
+### Auto-exit time
+
+Edit this line near the top of [server.py](server.py):
+
 ```python
 IDLE_TIMEOUT_SECONDS = 120  # Seconds in idle state before exiting (set to 0 to disable)
 ```
-Set it to a shorter duration (for example `60`), a longer duration (for example `300`), or `0` to keep the server running.
 
----
+The countdown pauses while you are recording or transcribing.
 
-## Customization
+### Hotkey
 
-### Change the hotkey
-Open [hotkey.ahk](hotkey.ahk) in a text editor and change the top line:
+Edit this line near the top of [hotkey.ahk](hotkey.ahk):
+
 ```ahk
 TOGGLE_HOTKEY := "F9"
 ```
-Examples:
-- `"F8"` for the F8 key.
-- `"^!v"` for `Ctrl + Alt + V`.
-- `"#h"` for `Win + H` (check that it does not conflict with the built-in Windows dictation shortcut).
 
-Save the file and double-click `hotkey.ahk` to replace the running instance.
+For example, `"F8"` is the F8 key and `"^!v"` is `Ctrl + Alt + V`. `"#h"` is `Win + H`, but check that it does not clash with Windows' own dictation shortcut. Save the file and double-click `hotkey.ahk` to apply the change.
 
-### Change Whisper model size, device, or languages
-By default, `transcriber.py` uses `large-v3-turbo` for English and language detection, `OmiKhan/bangla-asr-whisper-medium-ct2` for Bangla spelling and punctuation, `device="auto"` (`int8_float16` on CUDA 12 GPU or `int8` on CPU), and automatic detection between English (`en`) and Bangla (`bn`). You can override these defaults with environment variables before starting `server.py`:
-- Set `WHISPER_MODEL` to `small`, `medium`, `large-v3-turbo` (default), or `large-v3`.
-- Set `WHISPER_BANGLA_MODEL` to a Bangla CTranslate2 model (default `OmiKhan/bangla-asr-whisper-medium-ct2`), or set it to `none` to use `WHISPER_MODEL` for Bangla.
-- Set `WHISPER_DEVICE` to `auto` (default), `cuda`, or `cpu`.
-- Set `WHISPER_COMPUTE_TYPE` to `auto` (default `int8_float16` on CUDA, `int8` on CPU), `float16`, or `int8`.
-- Set `WHISPER_LANGUAGES` to a comma-separated list of languages for auto-detection, defaulting to `en,bn` (use `auto` to allow all Whisper languages).
-- Set `WHISPER_LANGUAGE` to a single language code (for example `en` or `bn`) to skip auto-detection and force that language.
+### Speech model and languages
 
-Example in Command Prompt before running `start.bat`:
+These are set with environment variables (settings a program reads when it starts).
+
+| Variable | Values |
+|---|---|
+| `WHISPER_MODEL` | `small`, `medium`, `large-v3-turbo` (default) or `large-v3` |
+| `WHISPER_BANGLA_MODEL` | Default is `OmiKhan/bangla-asr-whisper-medium-ct2`. `none` uses `WHISPER_MODEL` for Bangla. |
+| `WHISPER_DEVICE` | `auto` (default), `cuda` (NVIDIA card) or `cpu` |
+| `WHISPER_COMPUTE_TYPE` | Number format used by the model: `auto` (default), `float16` or `int8` |
+| `WHISPER_LANGUAGES` | Languages to detect. Default is `en,bn`. `auto` allows all Whisper languages. |
+| `WHISPER_LANGUAGE` | One language code, such as `en` or `bn`. Skips detection. |
+
+`auto` compute type means `int8_float16` on an NVIDIA card and `int8` on a CPU.
+
+If you only dictate in English, set `WHISPER_LANGUAGES` to `en`. The Bangla model is then not downloaded or loaded.
+
+**For one session,** type these in Command Prompt before running `start.bat`:
+
 ```bat
 set WHISPER_MODEL=large-v3
 set WHISPER_LANGUAGES=en,bn
 start.bat
 ```
 
-### Swap Faster-Whisper for a cloud API
-All speech-to-text logic is in [transcriber.py](transcriber.py). To use a cloud API instead:
-1. Create a new class in `transcriber.py` with a `transcribe(self, audio_path: str) -> str` method.
-2. Return an instance of your new class from `create_transcriber()`.
+Settings made with `set` do not reach the copy that Windows starts when you sign in.
 
-`server.py` and `hotkey.ahk` do not require changes.
+**To keep a setting,** use `setx`:
 
----
+```bat
+setx WHISPER_MODEL "large-v3"
+```
+
+Then stop the server, exit the green H icon and double-click `hotkey.ahk`. To undo it, search Windows for "Edit environment variables for your account" and delete the entry.
+
+### Using a cloud service instead
+
+You can replace the local model with an online service such as OpenAI, Gemini or Deepgram:
+
+1. Create a new class in [transcriber.py](transcriber.py) with a `transcribe(self, audio_path: str) -> str` method.
+2. Return an instance of your class from `create_transcriber()`.
+
+`server.py` and `hotkey.ahk` do not need changes.
+
+## Updating
+
+`start.bat` does not install new packages once setup has finished. Stop the server, then run:
+
+```bat
+git pull
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
 
 ## Troubleshooting
 
-### "Dictation server unreachable. Is start.bat running?"
-- Check the Voice Dictation Server terminal window. If it displays `"Loading Faster-Whisper model..."`, wait a few more seconds, especially on the first launch while the model downloads.
-- If the server window closed, open Command Prompt in the project folder and run:
+### The server is not responding
+
+- If the server window shows `"Loading Faster-Whisper model..."`, wait. The first launch takes longer because the models are downloading.
+- If the server was started by `F9`, it has no window. Open `server.log` in the project folder to see errors. Your dictated text is not written there.
+- If the server window closed, open Command Prompt in the project folder and run this to see the error:
   ```bat
   .venv\Scripts\python.exe server.py
   ```
-  to read the error message.
 
-### Pressing `F9` does nothing
-- Check the system tray (bottom-right near the clock, click `^` if hidden) for the green H AutoHotkey icon.
-- If a laptop Fn-lock intercepts `F9`, try `Fn + F9` or change `TOGGLE_HOTKEY` in `hotkey.ahk`.
-- If you are typing inside an Administrator window (such as an elevated Command Prompt or Task Manager), Windows blocks non-admin scripts from sending `Ctrl+V` to admin windows. Run `hotkey.ahk` as Administrator or dictate into non-elevated apps.
+### `F9` does nothing
 
-### Wrong microphone or "Failed to open microphone"
-- Open Windows Settings, go to System, then Sound, then Input, and confirm your preferred microphone is selected as the Default input device and not muted.
-- Open Windows Settings, go to Privacy & security, then Microphone, and confirm "Let desktop apps access your microphone" is enabled.
+- Look for the green H icon in the system tray. Click `^` if it is hidden.
+- Some laptops use `F9` for something else. Try `Fn + F9` or change the hotkey.
 
-### AutoHotkey asks to install v1 or complains about `#Requires AutoHotkey v2.0`
-- You have AutoHotkey v1 installed instead of v2, or both versions installed. Install AutoHotkey v2.0 from [autohotkey.com](https://www.autohotkey.com/). `start.bat` looks for `C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe`.
+### Nothing is pasted, or the first word is cut off
 
-### First word gets cut off or nothing is pasted
-- Wait for the confirmation beep and `"Listening..."` tooltip before speaking.
-- Heavy apps (such as Electron apps or remote desktops) may need longer to read the clipboard before it is restored. Increase `PASTE_DELAY_MS := 450` to `600` or `750` in [hotkey.ahk](hotkey.ahk).
+- Wait for the beep and `"Listening..."` before speaking.
+- Some apps are slow to read the clipboard, such as remote desktops. In [hotkey.ahk](hotkey.ahk), raise `PASTE_DELAY_MS := 450` to `600` or `750`.
+- Windows blocks pasting into Administrator windows, such as an elevated Command Prompt. Dictate into a normal app.
+
+### Microphone problems
+
+- Open Windows Settings, then System, Sound and Input. Check that your microphone is the default and not muted.
+- In Windows Settings, open Privacy & security, then Microphone. Turn on "Let desktop apps access your microphone".
+
+### AutoHotkey version errors
+
+If you are asked to install v1, or see a complaint about `#Requires AutoHotkey v2.0`, install AutoHotkey v2.0 from [autohotkey.com](https://www.autohotkey.com/). `start.bat` looks for `C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe`.
+
+## Project files
+
+- [server.py](server.py): local server on `127.0.0.1:8765` (reachable only from your computer). It records audio and has `/toggle`, `/health` and `/shutdown` addresses.
+- [transcriber.py](transcriber.py): turns audio into text.
+- [hotkey.ahk](hotkey.ahk): handles `F9`, pasting and the tray icon.
+- [requirements.txt](requirements.txt): Python packages needed.
+- [start.bat](start.bat): sets up and launches everything.
+- [install_startup.bat](install_startup.bat) and [uninstall_startup.bat](uninstall_startup.bat): add or remove the Windows Startup entry.
